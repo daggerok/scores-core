@@ -52,8 +52,10 @@ then reads the published dataset (`readPublished`) and merges it in (`mergePubli
 rows of the other keys and takes the input's rows for its own keys, the same for the detail documents, and a key the
 input holds without a document has none afterwards. The run time, `asOf`, `meta` and the budget come from the input,
 and `partial` is never written into the index. Such a run may not change the parts, their fields or the details folder:
-it fails and the published files stay, run it for every key instead. When nothing is published yet the dataset holds
-only the input's rows; an input without `partial` replaces the whole dataset as before
+it fails and the published files stay, run it for every key instead. The same when `index.json` is there but the
+dataset cannot be read whole (a truncated, missing or extra file, a conflict marker): merging with nothing would drop
+every other key. When nothing is published yet the dataset holds only the input's rows; an input without `partial`
+replaces the whole dataset as before
 
 ## Change it
 
