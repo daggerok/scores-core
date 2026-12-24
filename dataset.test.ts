@@ -344,4 +344,40 @@ describe('a run for some keys', () => {
       expect(readdirSync(join(api, 'tickers'))).toEqual(['DEMO.json']);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
+
+  test('a partial run over a damaged api/ fails and changes nothing', async () => {
+    const more: DatasetInput = { ...P, parts: [{ name: 'values', fields: ['ticker', 'price'], rows: [['AAAA', 101.25], ['BBBB', 1], ['DEMO', 24.1]] }] };
+    const cut = (path: string): void => { const text = readFileSync(path, 'utf8'); writeFileSync(path, text.slice(0, text.length / 2)); };
+    const damages: Array<[string, (api: string) => void]> = [
+      ['a truncated file', (api) => cut(join(api, 'tickers', 'AAAA.json'))],
+      ['a missing file', (api) => rmSync(join(api, 'tickers', 'AAAA.json'))],
+      ['a conflict marker', (api) => writeFileSync(join(api, 'values.json'), `<<<<<<< HEAD\n${readFileSync(join(api, 'values.json'), 'utf8')}`)],
+      ['a Finder copy', (api) => writeFileSync(join(api, 'tickers', 'AAAA 2.json'), readFileSync(join(api, 'tickers', 'AAAA.json'), 'utf8'))],
+      ['an interrupted full run', (api) => writeFileSync(join(api, 'values.json'), layoutDataset(more, null).files['values.json']!)],
+      ['a broken index.json', (api) => cut(join(api, 'index.json'))],
+    ];
+    for (let i = 0; i < damages.length; i += 1) {
+      const [what, damage] = damages[i]!;
+      const root = tmp(`partial-damaged-${i}`);
+      try {
+        const api = join(root, 'api');
+        writeDataset(api, layoutDataset(P, null));
+        damage(api);
+        const before = filesOf(api);
+        const lines: string[] = [];
+        expect([what, await run(item(SOME), api, io(lines))]).toEqual([what, 'failed']);
+        expect([what, filesOf(api)]).toEqual([what, before]);
+        expect(lines.some((l) => /would drop the other keys/.test(l))).toBe(true);
+      } finally { rmSync(root, { recursive: true, force: true }); }
+    }
+  });
+
+  test('a first run for some keys into an empty folder builds them', async () => {
+    const root = tmp('partial-first');
+    try {
+      const api = join(root, 'api');
+      expect(await run(item(SOME), api, io([]))).toBe('built');
+      expect(readdirSync(join(api, 'tickers'))).toEqual(['DEMO.json']);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
 });

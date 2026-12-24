@@ -18,6 +18,7 @@
  * run would count as the run of its slot. Commit and push are not done here: `bun scripts/data-commit.ts api` (./commit.ts: the check, then
  * the data commit). What the item is lives in scripts/item.ts of the data repo only.
  */
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { layoutDataset, mergePublished, readIndex, readPublished, writeDataset, type DatasetInput } from './lib/dataset';
 
@@ -44,7 +45,8 @@ export type Outcome = 'built' | 'unchanged' | 'kept' | 'failed';
 
 /**
  * Builds the item into `apiRoot`: index.json and the part files beside it. An input marked `partial` (a run for some keys)
- * is merged with the published dataset first, so the published rows and detail files of the other keys stay
+ * is merged with the published dataset first, so the published rows and detail files of the other keys stay. When there is an
+ * index.json but the dataset cannot be read whole, such a run fails: it would drop every other key
  */
 export async function run(processor: Processor, apiRoot: string, io: Io): Promise<Outcome> {
   const name = processor.dataset;
@@ -52,7 +54,11 @@ export async function run(processor: Processor, apiRoot: string, io: Io): Promis
     const input = await processor.build(io);
     if (!input) { io.log(`[ ${name} ] kept as published: its inputs could not be read`); return 'kept'; }
     if (input.dataset !== name) throw new Error(`the processor of ${name} returned ${input.dataset}`);
-    const merged = mergePublished(input, input.partial ? readPublished(apiRoot) : null);
+    const published = input.partial ? readPublished(apiRoot) : null;
+    if (input.partial && !published && existsSync(join(apiRoot, 'index.json'))) {
+      throw new Error('the published dataset cannot be read whole, a run for some keys would drop the other keys: restore api/ from git or run it for every key');
+    }
+    const merged = mergePublished(input, published);
     const layout = layoutDataset(merged, readIndex(apiRoot));
     layout.warnings.forEach((w) => io.log(`[ budget ] ${w}`));
     const done = writeDataset(apiRoot, layout);
