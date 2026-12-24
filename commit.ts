@@ -12,7 +12,8 @@
  *
  *   bun scripts/data-commit.ts api [--no-push] [--skip-ci] [--final]      options and env as in ./data-commit.ts
  *
- * A repo that fails the check commits nothing: the errors are printed and the exit code is 1.
+ * A repo that fails the check commits nothing: the errors are printed and the exit code is 1. The same check runs again after
+ * a rebase onto another run's data (`recheck`): two good runs merged line by line can disagree, then nothing is pushed.
  * ./data-commit.ts is the shared block of the 29 ETF brand repos, byte for byte: it is never edited here.
  */
 import { checkRepo } from './check';
@@ -30,7 +31,7 @@ export function commitMain(repoRoot: string, item: string, argv: readonly string
     return false;
   }
   try {
-    commit({ ...parseArgs(argv, env), cwd: repoRoot, log: (line) => console.log(line) });
+    commit({ ...parseArgs(argv, env), cwd: repoRoot, log: (line) => console.log(line), recheck: () => checkRepo(repoRoot, item).errors });
     return true;
   } catch (err) {
     console.error(`data-commit: ${err instanceof Error ? err.message : String(err)}`);
