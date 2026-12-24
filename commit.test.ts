@@ -51,6 +51,11 @@ describe('commit', () => {
       expect(got.branch).toBe('main');
       expect(got.remote).toBe('origin');
       expect(process.exitCode === 1).toBe(false);
+      // asked again after a rebase: the same check on the files as they are then
+      expect(got.recheck!()).toEqual([]);
+      rmSync(join(root, 'README.md'));
+      expect(got.recheck!().length).toBeGreaterThan(0);
+      writeFileSync(join(root, 'README.md'), readme);
       expect(commitMain(root, 'demo-item', ['api'], {}, () => { throw new Error('made-up push failure'); })).toBe(false);
       expect(process.exitCode).toBe(1);
     } finally { process.exitCode = 0; rmSync(root, { recursive: true, force: true }); }
