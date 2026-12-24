@@ -43,6 +43,17 @@ export function inputsMode(value: string | undefined): InputsMode {
 /** built = files written or removed; unchanged = the same bytes as published; kept = no inputs, nothing touched; failed = nothing touched */
 export type Outcome = 'built' | 'unchanged' | 'kept' | 'failed';
 
+/** The keys a run names at most */
+const NAMED_KEYS = 20;
+
+/** Pure: the keys whose detail files (`<dir>/<KEY>.json`) a run wrote, at most 20 of them and `and N more`; '' when none */
+export function writtenKeys(written: readonly string[], dir: string | undefined): string {
+  if (dir === undefined) return '';
+  const keys = written.filter((name) => name.indexOf(`${dir}/`) === 0).map((name) => name.slice(dir.length + 1, -'.json'.length));
+  const more = keys.length - NAMED_KEYS;
+  return keys.slice(0, NAMED_KEYS).join(', ') + (more > 0 ? ` and ${more} more` : '');
+}
+
 /**
  * Builds the item into `apiRoot`: index.json and the part files beside it. An input marked `partial` (a run for some keys)
  * is merged with the published dataset first, so the published rows and detail files of the other keys stay. When there is an
@@ -65,6 +76,8 @@ export async function run(processor: Processor, apiRoot: string, io: Io): Promis
     const files = Object.keys(layout.files).length;
     if (!done.written.length && !done.removed.length) { io.log(`[ ${name} ] unchanged: ${layout.index.counts.rows} rows, ${files} files, ${layout.index.bytes} bytes`); return 'unchanged'; }
     io.log(`[ ${name} ] ${layout.index.counts.rows} rows, ${files} files, ${layout.index.bytes} of ${layout.index.budget} bytes; written ${done.written.length}, removed ${done.removed.length}`);
+    const keys = writtenKeys(done.written, layout.index.details?.dir);
+    if (keys) io.log(`[ ${name} ] changed: ${keys}`);
     return 'built';
   } catch (err) {
     io.log(`[ ${name} ] FAILED, the published files stay: ${err instanceof Error ? err.message : String(err)}`);

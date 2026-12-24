@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { checkApi, checkDataset, checkDocs, README_SECTIONS } from './check';
 import { detailText, fnv1a32, layoutDataset, mergePublished, partFile, readPublished, shardOf, writeDataset, type DatasetInput } from './lib/dataset';
 import { readInput } from './lib/inputs';
-import { exitCodeOf, inputsMode, run, updateMain, UPDATE_HELP, type Io, type Processor } from './update-data';
+import { exitCodeOf, inputsMode, run, writtenKeys, updateMain, UPDATE_HELP, type Io, type Processor } from './update-data';
 
 const input: DatasetInput = {
   dataset: 'stocks-scores', generatedAt: '2026-12-11T08:55:51Z', asOf: { feed: '2026-12-11T08:55:51Z', price: '2026-12-10' }, key: 'ticker',
@@ -62,6 +62,16 @@ describe('dataset', () => {
     expect(() => layoutDataset({ ...input, dataset: 'scores/stocks' }, null)).toThrow(/is not an item name/);
     expect(() => layoutDataset({ ...input, parts: [{ ...input.parts[0]!, fields: ['ticker', 'a', 'a', 'b', 'c', 'd'] }] }, null)).toThrow(/lists a field twice/);
     expect(() => layoutDataset({ ...input, parts: [input.parts[0]!, { ...input.parts[1]!, rows: input.parts[1]!.rows.slice(1) }] }, null)).toThrow(/does not hold the same keys/);
+  });
+});
+
+describe('written keys', () => {
+  test('at most 20 keys and the number of the rest, part files and the index are not keys', () => {
+    const names = Array.from({ length: 23 }, (_, i) => `tickers/T${i + 10}.json`);
+    expect(writtenKeys(['values.json', 'tickers/BRK.B.json', 'index.json'], 'tickers')).toBe('BRK.B');
+    expect(writtenKeys(names, 'tickers')).toBe(`${Array.from({ length: 20 }, (_, i) => `T${i + 10}`).join(', ')} and 3 more`);
+    expect(writtenKeys(['index.json'], 'tickers')).toBe('');
+    expect(writtenKeys(names, undefined)).toBe('');
   });
 });
 
@@ -302,12 +312,14 @@ describe('a run for some keys', () => {
       const aaaa = readFileSync(join(api, 'tickers', 'AAAA.json'), 'utf8');
       const lines: string[] = [];
       expect(await run(item(SOME), api, io(lines))).toBe('built');
+      expect(lines.filter((l) => l.indexOf(' changed:') >= 0)).toEqual(['[ demo-item ] changed: DEMO']);
       expect(readFileSync(join(api, 'tickers', 'AAAA.json'), 'utf8')).toBe(aaaa);
       expect(readFileSync(join(api, 'tickers', 'DEMO.json'), 'utf8')).toContain('"a": 3');
       const index = JSON.parse(readFileSync(join(api, 'index.json'), 'utf8')) as { counts: { rows: number } };
       expect(index.counts.rows).toBe(2);
       expect(readFileSync(join(api, 'index.json'), 'utf8')).not.toContain('partial');
       expect(await run(item(SOME), api, io(lines))).toBe('unchanged');
+      expect(lines.filter((l) => l.indexOf(' changed:') >= 0)).toHaveLength(1);
       expect(checkDataset(api, 'demo-item').errors).toEqual([]);
     } finally { rmSync(tmp('partial-run'), { recursive: true, force: true }); }
   });
