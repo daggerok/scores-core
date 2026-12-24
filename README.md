@@ -29,8 +29,8 @@ code never has to know where it is installed
 | File | What |
 |---|---|
 | `lib/dataset.ts` | the writer: lays an item out as `index.json`, part files and detail files (one `<dir>/<key>.json` a key) of at most 1 048 576 bytes each, checks the budgets before anything is written; `readPublished` and `mergePublished` for a run for some keys |
-| `lib/inputs.ts` | `readInput`: the clone next to the data repo first, then `https://daggerok.github.io/<repo>/<path>` |
-| `update-data.ts` | the runner: `run` and the entry `updateMain` |
+| `lib/inputs.ts` | `readInput`: the clone next to the data repo first, then `https://daggerok.github.io/<repo>/<path>`. `undefined` only for a file that is not there (404); any other failure is tried three times, logged and thrown, so the run fails and the published files stay |
+| `update-data.ts` | the runner: `run` and the entry `updateMain`. Exit code 1 when the run failed, and in CI also when it kept the published item because the inputs were not there |
 | `check.ts` | the offline check of `api/` and of the one `README.md` of a data repo, entry `checkMain` |
 | `commit.ts` | entry `commitMain`: the check, then `data-commit.ts` |
 | `data-commit.ts` | the one way a data run commits: no change -> no commit, `chore(data): update data`, a row of 10 or more data commits squashed, push with rebase and retry. The same file as in the ETF brand repos, never edited here |

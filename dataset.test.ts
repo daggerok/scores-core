@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { checkApi, checkDataset, checkDocs, README_SECTIONS } from './check';
 import { detailText, fnv1a32, layoutDataset, mergePublished, partFile, readPublished, shardOf, writeDataset, type DatasetInput } from './lib/dataset';
 import { readInput } from './lib/inputs';
-import { inputsMode, run, updateMain, UPDATE_HELP, type Io, type Processor } from './update-data';
+import { exitCodeOf, inputsMode, run, updateMain, UPDATE_HELP, type Io, type Processor } from './update-data';
 
 const input: DatasetInput = {
   dataset: 'stocks-scores', generatedAt: '2026-12-11T08:55:51Z', asOf: { feed: '2026-12-11T08:55:51Z', price: '2026-12-10' }, key: 'ticker',
@@ -120,6 +120,50 @@ describe('update-data and check', () => {
       rmSync(join(root, 'README.md'));
       expect(checkDocs(root, 'stocks-scores')).toEqual(['README.md is missing']);
     } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('a failed download is tried three times and throws, only a 404 is a missing file', async () => {
+    const whole = (): Response => new Response('{"from": "site"}', { status: 200 });
+    const down = (): Response => new Response('', { status: 503 });
+    const cut = (): Response => new Response('{"from": "si', { status: 200 });
+    const late = (): Response => { throw new DOMException('The operation timed out.', 'TimeoutError'); };
+    const read = async (answers: (() => Response)[]): Promise<{ got: unknown; error: string; asked: number; lines: string[] }> => {
+      const lines: string[] = [];
+      let asked = 0;
+      const site: Io = { ...io(lines), inputs: 'remote', fetch: async () => { asked += 1; return answers[Math.min(asked, answers.length) - 1]!(); } };
+      try { return { got: await readInput(site, 'Demo', 'api/demo.json', [0, 0]), error: '', asked, lines }; }
+      catch (err) { return { got: null, error: String(err), asked, lines }; }
+    };
+    expect(await read([() => new Response('', { status: 404 })])).toEqual({ got: undefined, error: '', asked: 1, lines: [] });
+    for (const [bad, why] of [[down, /HTTP 503/], [late, /timed out/], [cut, /JSON/]] as const) {
+      const lost = await read([bad]);
+      expect(lost.asked).toBe(3);
+      expect(lost.lines.length).toBe(3);
+      expect(lost.error).toMatch(/could not read https:\/\/daggerok\.github\.io\/Demo\/api\/demo\.json in 3 tries/);
+      expect(lost.error).toMatch(why);
+      const back = await read([bad, bad, whole]);
+      expect([back.got, back.error, back.asked, back.lines.length]).toEqual([{ from: 'site' }, '', 3, 2]);
+    }
+  });
+
+  test('an item whose download fails keeps the published files', async () => {
+    const api = join(tmp('lost'), 'api');
+    try {
+      expect(await run(good, api, io([]))).toBe('built');
+      const before = readFileSync(join(api, 'values.json'), 'utf8');
+      const reads: Processor = { dataset: 'stocks-scores', build: async (got) => { await readInput(got, 'Demo', 'api/demo.json', []); return { ...input, parts: [] }; } };
+      const lines: string[] = [];
+      expect(await run(reads, api, { ...io(lines), inputs: 'remote', fetch: async () => new Response('', { status: 503 }) })).toBe('failed');
+      expect(lines.some((l) => /FAILED, the published files stay: could not read .* HTTP 503/.test(l))).toBe(true);
+      expect(readFileSync(join(api, 'values.json'), 'utf8')).toBe(before);
+    } finally { rmSync(tmp('lost'), { recursive: true, force: true }); }
+  });
+
+  test('exit code: failed is 1, kept is 1 only in CI', () => {
+    const ci = { CI: 'true' };
+    expect([exitCodeOf('failed', {}), exitCodeOf('kept', {}), exitCodeOf('built', {}), exitCodeOf('unchanged', {})]).toEqual([1, 0, 0, 0]);
+    expect([exitCodeOf('failed', ci), exitCodeOf('kept', ci), exitCodeOf('built', ci), exitCodeOf('unchanged', ci)]).toEqual([1, 1, 0, 0]);
+    expect(exitCodeOf('kept', { CI: 'false' })).toBe(0);
   });
 
   test('controls and inputs: the clone next to the repo first, then the published site', async () => {

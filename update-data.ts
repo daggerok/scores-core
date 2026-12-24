@@ -14,7 +14,8 @@
  *
  * Nothing here knows where it is installed: the data repo gives its own root, so its script works from any folder. The item is
  * laid out in memory first and written only when it is whole and within its budget, so a failed run keeps the published files.
- * Exit 1 when the run failed. Commit and push are not done here: `bun scripts/data-commit.ts api` (./commit.ts: the check, then
+ * Exit 1 when the run failed, and in CI (env CI) also when it kept the published item because its inputs were not there: a green
+ * run would count as the run of its slot. Commit and push are not done here: `bun scripts/data-commit.ts api` (./commit.ts: the check, then
  * the data commit). What the item is lives in scripts/item.ts of the data repo only.
  */
 import { join } from 'node:path';
@@ -65,6 +66,12 @@ export async function run(processor: Processor, apiRoot: string, io: Io): Promis
   }
 }
 
+/** Pure: the exit code of a run. `kept` is 0 on a computer and 1 in CI, where a green run means that the slot was served */
+export function exitCodeOf(outcome: Outcome, env: Record<string, string | undefined>): 0 | 1 {
+  if (outcome === 'failed') return 1;
+  return outcome === 'kept' && env.CI !== undefined && env.CI !== '' && env.CI !== 'false' ? 1 : 0;
+}
+
 /** The text of `-h`, `--help` and `help` of scripts/update-data.ts of a data repo */
 export const UPDATE_HELP = [
   'Usage: bun scripts/update-data.ts [KEY ...]',
@@ -76,13 +83,13 @@ export const UPDATE_HELP = [
 
 /**
  * The entry of scripts/update-data.ts of a data repo. `repoRoot` is the folder of the data repo: its api/ lies in it and the
- * clones it reads lie next to it. Prints `done: <outcome>`; exit code 1 when the run failed. null = only the help was printed
+ * clones it reads lie next to it. Prints `done: <outcome>`; the exit code is `exitCodeOf`. null = only the help was printed
  */
 export async function updateMain(processor: Processor, repoRoot: string, argv: readonly string[] = process.argv.slice(2), env: Record<string, string | undefined> = process.env): Promise<Outcome | null> {
   if (argv.indexOf('--help') >= 0 || argv.indexOf('-h') >= 0 || argv.indexOf('help') >= 0) { console.log(UPDATE_HELP); return null; }
   const io: Io = { siblings: join(repoRoot, '..'), inputs: inputsMode(env.DATA_INPUTS), fetch: (url, init) => fetch(url, init), log: (line) => console.log(line), argv, env };
   const outcome = await run(processor, join(repoRoot, 'api'), io);
   console.log(`done: ${outcome}`);
-  if (outcome === 'failed') process.exitCode = 1;
+  if (exitCodeOf(outcome, env)) process.exitCode = 1;
   return outcome;
 }
