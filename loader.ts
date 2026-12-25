@@ -30,7 +30,7 @@ export type LoadedPart = Table & { generatedAt: string };
 export type Loaded = { index: DatasetIndex; from: string; parts: Record<string, LoadedPart> };
 /**
  * What to read: the named `parts`, or the parts that hold any of the `fields` (so a column may move to another part without a change
- * in the reader), or every part when neither is given. `keys` narrows the files to the shards of those row keys and the rows to those keys
+ * in the reader; a base where no part holds any of them is a miss), or every part when neither is given. `keys` narrows the files to the shards of those row keys and the rows to those keys
  */
 export type Want = { parts?: string[]; fields?: string[]; keys?: string[] };
 export type ApiMode = 'auto' | 'local' | 'remote';
@@ -95,6 +95,8 @@ async function loadFrom(base: string, dataset: string, want: Want, fetcher: Fetc
   const parts: Record<string, LoadedPart> = {};
   const found = index;
   const names = want.parts ?? found.parts.filter((p) => !want.fields || want.fields.some((f) => f !== found.key && p.fields.indexOf(f) >= 0)).map((p) => p.name);
+  // no part holds any of the fields asked for: an old clone next to the page, the next base may have them
+  if (!want.parts && !names.length && (want.fields ?? []).some((f) => f !== found.key)) return null;
   for (let i = 0; i < names.length; i += 1) {
     const name = names[i]!;
     const entry = index.parts.filter((p) => p.name === name)[0];

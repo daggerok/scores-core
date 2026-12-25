@@ -13,14 +13,15 @@
  *                                              sites, or (auto, default) the clone when it is there, else the site
  *
  * Nothing here knows where it is installed: the data repo gives its own root, so its script works from any folder. The item is
- * laid out in memory first and written only when it is whole and within its budget, so a failed run keeps the published files.
+ * laid out in memory first and written only when it is whole and within its budget, so a failed run keeps the published files
+ * (only an error while the ready files are renamed into place can mix them, the run then says so).
  * Exit 1 when the run failed, and in CI (env CI) also when it kept the published item because its inputs were not there: a green
  * run would count as the run of its slot. Commit and push are not done here: `bun scripts/data-commit.ts api` (./commit.ts: the check, then
  * the data commit). What the item is lives in scripts/item.ts of the data repo only.
  */
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { layoutDataset, mergePublished, readIndex, readPublished, writeDataset, type DatasetInput } from './lib/dataset';
+import { HalfWrittenError, layoutDataset, mergePublished, readIndex, readPublished, writeDataset, type DatasetInput } from './lib/dataset';
 
 export type InputsMode = 'auto' | 'local' | 'remote';
 /**
@@ -40,7 +41,7 @@ export function inputsMode(value: string | undefined): InputsMode {
   throw new Error(`DATA_INPUTS must be auto, local or remote, got "${value}"`);
 }
 
-/** built = files written or removed; unchanged = the same bytes as published; kept = no inputs, nothing touched; failed = nothing touched */
+/** built = files written or removed; unchanged = the same bytes as published; kept = no inputs, nothing touched; failed = nothing touched, or, when the log says so, new and old files together */
 export type Outcome = 'built' | 'unchanged' | 'kept' | 'failed';
 
 /** The keys a run names at most */
@@ -80,7 +81,10 @@ export async function run(processor: Processor, apiRoot: string, io: Io): Promis
     if (keys) io.log(`[ ${name} ] changed: ${keys}`);
     return 'built';
   } catch (err) {
-    io.log(`[ ${name} ] FAILED, the published files stay: ${err instanceof Error ? err.message : String(err)}`);
+    const why = err instanceof Error ? err.message : String(err);
+    io.log(err instanceof HalfWrittenError
+      ? `[ ${name} ] FAILED while the new files were put in place, api/ holds new and old files together: restore it from git or run it for every key: ${why}`
+      : `[ ${name} ] FAILED, the published files stay: ${why}`);
     return 'failed';
   }
 }
@@ -97,7 +101,7 @@ export const UPDATE_HELP = [
   '  KEY ...               build only these keys, keep the published rest',
   '  -h, --help            this help',
   '  DATA_INPUTS=auto|local|remote   where the item reads its inputs (env DATA_INPUTS; auto: local clones next to the repo, else the published feeds)',
-  'no -l or -p: the item reads the local feeds, it makes no requests',
+  'no -l or -p: the only requests are the downloads of the published feeds that have no local clone, DATA_INPUTS=local makes none',
 ].join('\n');
 
 /**

@@ -4,10 +4,11 @@
 // hands its own root and the options to the data commit. The data commit itself is replaced by a recorder: no git, no network.
 // Made-up rows, every file under a per-test folder that is removed in `finally`
 import { describe, expect, test } from 'bun:test';
-import { rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { README_SECTIONS } from './check';
-import { commitMain } from './commit';
+import { caseRenames, commitMain } from './commit';
 import type { DataCommitOptions } from './data-commit';
 import type { DatasetInput } from './lib/dataset';
 import { run, type Io, type Processor } from './update-data';
@@ -58,6 +59,26 @@ describe('commit', () => {
       writeFileSync(join(root, 'README.md'), readme);
       expect(commitMain(root, 'demo-item', ['api'], {}, () => { throw new Error('made-up push failure'); })).toBe(false);
       expect(process.exitCode).toBe(1);
+    } finally { process.exitCode = 0; rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('a detail file whose name changed only by case stops the commit on a case-blind disk, where git keeps the old name', async () => {
+    const root = tmp('commit-case');
+    const git = (...args: string[]): string => { const r = spawnSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args], { cwd: root, encoding: 'utf8' }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout; };
+    const named = (key: string): Processor => ({ dataset: 'demo-item', build: async () => ({ ...input, parts: [{ name: 'levels', fields: ['ticker', 'level'], rows: [['AAAA', 3], [key, -1]] }], details: { dir: 'tickers', docs: { AAAA: {}, [key]: {} } } }) });
+    try {
+      expect(await run(named('Demo'), join(root, 'api'), io)).toBe('built');
+      writeFileSync(join(root, 'README.md'), readme);
+      git('init', '-q');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'test');
+      expect(caseRenames(root)).toEqual([]);
+      const caseBlind = existsSync(join(root, 'api', 'tickers', 'DEMO.json'));
+      expect(await run(named('DEMO'), join(root, 'api'), io)).toBe('built');
+      expect(caseRenames(root).map((e) => e.split(':')[0])).toEqual(caseBlind ? ['api/tickers/Demo.json'] : []);
+      const calls: DataCommitOptions[] = [];
+      expect(commitMain(root, 'demo-item', ['api'], {}, (o) => { calls.push(o); })).toBe(!caseBlind);
+      expect(calls.length).toBe(caseBlind ? 0 : 1);
     } finally { process.exitCode = 0; rmSync(root, { recursive: true, force: true }); }
   });
 });

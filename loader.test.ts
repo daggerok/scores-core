@@ -85,6 +85,17 @@ describe('loader', () => {
     expect(await loadDataset([REMOTE], ITEM, { parts: ['values'] }, fake({ ...pages, [file]: pages[file]!.replace('"price"', '"price","added"') }, []))).toBeNull();
   });
 
+  test('an old clone without any of the fields asked for is passed over; one that holds some of them answers', async () => {
+    const pages = { ...site(LOCAL, ITEM, [levels(1)]), ...site(REMOTE, ITEM, [levels(1), values(1)]) };
+    const got = await loadDataset([LOCAL, REMOTE], ITEM, { fields: ['price'] }, fake(pages, []));
+    expect(got!.from).toBe(`${REMOTE}index.json`);
+    expect(got!.parts.values!.rows.length).toBe(3);
+    expect((await loadDataset([LOCAL, REMOTE], ITEM, { fields: ['cDemoA', 'price'] }, fake(pages, [])))!.from).toBe(`${LOCAL}index.json`);
+    expect(await loadDataset([LOCAL], ITEM, { fields: ['price'] }, fake(pages, []))).toBeNull();
+    // only the key asked for: no part is needed, the first base answers as before
+    expect((await loadDataset([LOCAL, REMOTE], ITEM, { fields: ['ticker'] }, fake(pages, [])))!.parts).toEqual({});
+  });
+
   test('a moved item is followed from its old address, at most twice', async () => {
     const pages = site('https://daggerok.github.io/demo2/api/', ITEM, [levels(1)]);
     pages[`${REMOTE}index.json`] = '{"schemaVersion": 1, "dataset": "stocks-scores", "moved": "/demo2/api/index.json"}';

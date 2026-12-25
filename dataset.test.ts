@@ -4,7 +4,7 @@
 // and the inputs (lib/inputs.ts). Nothing here knows the item of a data repo (that is item.test.ts in each data repo).
 // Inline made-up rows, no network, every file under a per-test folder that is removed in `finally`
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkApi, checkDataset, checkDocs, README_SECTIONS } from './check';
 import { detailText, fnv1a32, layoutDataset, mergePublished, partFile, readPublished, shardOf, writeDataset, type DatasetInput } from './lib/dataset';
@@ -110,6 +110,42 @@ describe('update-data and check', () => {
       expect(readFileSync(join(api, 'index.json'), 'utf8')).toBe(before);
       expect(readdirSync(api).sort()).toEqual(['index.json', 'levels.json', 'values.json']);
     } finally { rmSync(tmp('fail'), { recursive: true, force: true }); }
+  });
+
+  test('an error while the new files are written changes no published file and leaves no tmp file', async () => {
+    const api = join(tmp('write-error'), 'api');
+    try {
+      expect(await run(good, api, io([]))).toBe('built');
+      const read = (): string[] => ['index.json', 'levels.json', 'values.json'].map((n) => readFileSync(join(api, n), 'utf8'));
+      const before = read();
+      // a folder where the last tmp file has to go: levels is written, values fails
+      mkdirSync(join(api, 'values.json.tmp'));
+      const next: DatasetInput = { ...input, generatedAt: '2026-12-12T00:00:00Z', details: { dir: 'tickers', docs: { DEMO: { a: 1 } } } };
+      const lines: string[] = [];
+      expect(await run({ dataset: 'stocks-scores', build: async () => next }, api, io(lines))).toBe('failed');
+      expect(lines.some((l) => /FAILED, the published files stay: /.test(l))).toBe(true);
+      expect(read()).toEqual(before);
+      expect(readdirSync(api).sort()).toEqual(['index.json', 'levels.json', 'values.json', 'values.json.tmp']);
+      // the tmp file of a killed run is removed by the next one
+      rmSync(join(api, 'values.json.tmp'), { recursive: true });
+      writeFileSync(join(api, 'levels.json.tmp'), 'half a fi');
+      writeFileSync(join(api, 'values.json.tmp'), 'half a fi');
+      expect(await run(good, api, io([]))).toBe('built');
+      expect(checkApi(api, 'stocks-scores').errors).toEqual([]);
+    } finally { rmSync(tmp('write-error'), { recursive: true, force: true }); }
+  });
+
+  test('an error while the files are put in place says that api/ is mixed', async () => {
+    const api = join(tmp('place-error'), 'api');
+    try {
+      expect(await run(good, api, io([]))).toBe('built');
+      mkdirSync(join(api, 'old.json'));
+      const lines: string[] = [];
+      expect(await run({ dataset: 'stocks-scores', build: async () => ({ ...input, generatedAt: '2026-12-12T00:00:00Z' }) }, api, io(lines))).toBe('failed');
+      expect(lines.some((l) => /api\/ holds new and old files together/.test(l))).toBe(true);
+      expect(lines.some((l) => /the published files stay/.test(l))).toBe(false);
+      expect(existsSync(join(api, 'index.json.tmp'))).toBe(false);
+    } finally { rmSync(tmp('place-error'), { recursive: true, force: true }); }
   });
 
   test('README.md is the only markdown file, names the item and its address and has every section with text', () => {
@@ -245,6 +281,36 @@ describe('detail files', () => {
     } finally { rmSync(tmp('details'), { recursive: true, force: true }); }
   });
 
+  test('a renamed details folder takes the old one with it, only its json files and only when it is empty then', () => {
+    const api = join(tmp('details-dir'), 'api');
+    const moved = (dir: string): DatasetInput => ({ ...D, details: { dir, docs: D.details!.docs } });
+    try {
+      writeDataset(api, layoutDataset(D, null));
+      const done = writeDataset(api, layoutDataset(moved('stocks'), null));
+      expect(done.removed).toEqual(['tickers/DEMO.json']);
+      expect(readdirSync(api).sort()).toEqual(['index.json', 'stocks', 'values.json']);
+      expect(checkDataset(api, 'demo-item').errors).toEqual([]);
+      writeFileSync(join(api, 'stocks', 'notes.txt'), 'not ours');
+      const plain: DatasetInput = { ...D };
+      delete plain.details;
+      expect(writeDataset(api, layoutDataset(plain, null)).removed).toEqual(['stocks/DEMO.json']);
+      expect(readdirSync(join(api, 'stocks'))).toEqual(['notes.txt']);
+    } finally { rmSync(tmp('details-dir'), { recursive: true, force: true }); }
+  });
+
+  test('a key that changed only by case keeps its new file, the old name is gone', () => {
+    const api = join(tmp('details-case'), 'api');
+    const named = (key: string): DatasetInput => ({ ...D, parts: [{ name: 'values', fields: ['ticker', 'price'], rows: [['AAAA', 1], [key, 2]] }], details: { dir: 'tickers', docs: { AAAA: { a: 1 }, [key]: { a: 2 } } } });
+    try {
+      writeDataset(api, layoutDataset(named('Demo'), null));
+      const done = writeDataset(api, layoutDataset(named('DEMO'), null));
+      expect(done.written).toEqual(['tickers/DEMO.json', 'values.json']);
+      expect(done.removed).toEqual(['tickers/Demo.json']);
+      expect(readdirSync(join(api, 'tickers')).sort()).toEqual(['AAAA.json', 'DEMO.json']);
+      expect(checkDataset(api, 'demo-item').errors).toEqual([]);
+    } finally { rmSync(tmp('details-case'), { recursive: true, force: true }); }
+  });
+
   test('updateMain prints the help for -h, --help and help and builds nothing', async () => {
     const lines: string[] = [];
     const orig = console.log;
@@ -254,6 +320,7 @@ describe('detail files', () => {
       for (const flag of ['-h', '--help', 'help']) expect(await updateMain(none, tmp('help'), [flag], {})).toBeNull();
     } finally { console.log = orig; }
     expect(lines).toEqual([UPDATE_HELP, UPDATE_HELP, UPDATE_HELP]);
+    expect(UPDATE_HELP).not.toContain('makes no requests');
     ['-h, --help', 'DATA_INPUTS', 'no -l or -p'].forEach((part) => expect(UPDATE_HELP).toContain(part));
   });
 
@@ -303,6 +370,18 @@ describe('a run for some keys', () => {
       const bare = mergePublished({ ...SOME, details: { dir: 'tickers', docs: {} } }, readPublished(api));
       expect(bare.details!.docs).toEqual({ AAAA: { a: 1 } });
     } finally { rmSync(tmp('merge'), { recursive: true, force: true }); }
+  });
+
+  test('asOf stays the published one while other keys stay, and is that of the input when none does', () => {
+    const api = join(tmp('merge-as-of'), 'api');
+    try {
+      writeDataset(api, layoutDataset(P, null));
+      const fresh: DatasetInput = { ...SOME, generatedAt: '2026-01-02T00:00:00Z', asOf: { feed: null } };
+      const merged = mergePublished(fresh, readPublished(api));
+      expect([merged.asOf, merged.generatedAt]).toEqual([P.asOf, '2026-01-02T00:00:00Z']);
+      const every: DatasetInput = { ...P, partial: true, asOf: { feed: '2026-01-02T00:00:00Z' } };
+      expect(mergePublished(every, readPublished(api)).asOf).toEqual({ feed: '2026-01-02T00:00:00Z' });
+    } finally { rmSync(tmp('merge-as-of'), { recursive: true, force: true }); }
   });
 
   test('run with a partial input writes only the changed key, a repeat writes nothing', async () => {
