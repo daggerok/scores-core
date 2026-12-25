@@ -28,14 +28,14 @@ code never has to know where it is installed
 
 | File | What |
 |---|---|
-| `lib/dataset.ts` | the writer: lays an item out as `index.json`, part files and detail files (one `<dir>/<key>.json` a key) of at most 1 048 576 bytes each, checks the budgets before anything is written; `readPublished` and `mergePublished` for a run for some keys |
+| `lib/dataset.ts` | the writer: lays an item out as `index.json`, part files and detail files (one `<dir>/<key>.json` a key) of at most 1 048 576 bytes each, checks the budgets before anything is written, writes every new text to a `.tmp` file before the first published file is replaced; `readPublished` and `mergePublished` for a run for some keys |
 | `lib/inputs.ts` | `readInput`: the clone next to the data repo first, then `https://daggerok.github.io/<repo>/<path>`. `undefined` only for a file that is not there (404); any other failure is tried three times, logged and thrown, so the run fails and the published files stay |
 | `update-data.ts` | the runner: `run` and the entry `updateMain`. Exit code 1 when the run failed, and in CI also when it kept the published item because the inputs were not there |
 | `check.ts` | the offline check of `api/` and of the one `README.md` of a data repo, entry `checkMain` |
-| `commit.ts` | entry `commitMain`: the check, then `data-commit.ts` |
-| `data-commit.ts` | the one way a data run commits: no change -> no commit, `chore(data): update data`, a row of 10 or more data commits squashed, push with rebase and retry. The same file as in the ETF brand repos, never edited here |
+| `commit.ts` | entry `commitMain`: the check, then `data-commit.ts`. A detail file whose name changed only by case stops it on a Mac disk, where git would keep the old name; the run on GitHub publishes it |
+| `data-commit.ts` | the one way a data run commits: no change -> no commit, `chore(data): update data`, a row of 10 or more data commits squashed, push with rebase and retry. The same file as in the ETF brand repos, never edited here, with its tests `data-commit.test.ts` |
 | `data-deps.ts` | the `dataDeps` map of `package.json`: `needs`, `consumers`, `order`, `reads`, `missing`, `clones`, `pins` |
-| `loader.ts` | the reader for apps: `loadItem` and `loadDataset` for the parts, `loadDetail` and `detailUrl` for the detail file of one key; no DOM, no storage, no dependency |
+| `loader.ts` | the reader for apps: `loadItem` and `loadDataset` for the parts (a source where no part holds any of the fields asked for is passed over), `loadDetail` and `detailUrl` for the detail file of one key; no DOM, no storage, no dependency |
 
 ## Detail files
 
@@ -50,8 +50,9 @@ run time in it, so a document that did not change keeps the same bytes and is no
 An item that rebuilt only some keys (`bun scripts/update-data.ts DEMO`) returns them with `partial: true`. The runner
 then reads the published dataset (`readPublished`) and merges it in (`mergePublished`): every part keeps the published
 rows of the other keys and takes the input's rows for its own keys, the same for the detail documents, and a key the
-input holds without a document has none afterwards. The run time, `asOf`, `meta` and the budget come from the input,
-and `partial` is never written into the index. Such a run may not change the parts, their fields or the details folder:
+input holds without a document has none afterwards. The run time, `meta` and the budget come from the input. `asOf`
+stays the published one while rows of other keys stay: it is the date of all the rows, and a few fresh keys do not
+make the others newer; only a run for every key moves it. `partial` is never written into the index. Such a run may not change the parts, their fields or the details folder:
 it fails and the published files stay, run it for every key instead. The same when `index.json` is there but the
 dataset cannot be read whole (a truncated, missing or extra file, a conflict marker): merging with nothing would drop
 every other key. When nothing is published yet the dataset holds only the input's rows; an input without `partial`

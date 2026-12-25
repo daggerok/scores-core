@@ -9,7 +9,7 @@
  * keep one detail file a key in one folder (`tickers/DEMO.json`), named by `details` of the index. Nothing here knows what the
  * item is: the caller gives its name, fields, rows and documents.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const DATASET_SCHEMA_VERSION = 1;
@@ -233,7 +233,8 @@ export function readPublished(dir: string): Published | null {
 /**
  * Pure. `input.partial` not true or nothing published -> the input without `partial`. Else, for every part, the published rows of
  * the keys the input does not hold, then the rows of the input; the same for the detail documents (a key the input holds keeps
- * only the document of the input, none when the input gives none); generatedAt, asOf, meta and maxBytes are those of the input.
+ * only the document of the input, none when the input gives none); generatedAt, meta and maxBytes are those of the input. asOf stays
+ * the published one while a published row stays: it is the date of all the rows, a few fresh keys do not make the others newer.
  * Throws when the input names other parts, other fields of a part or another details folder than the published dataset
  */
 export function mergePublished(input: DatasetInput, published: Published | null): DatasetInput {
@@ -256,6 +257,7 @@ export function mergePublished(input: DatasetInput, published: Published | null)
     const kept = (published.parts[p.name] || { rows: [] }).rows.filter((r) => !held.has(String(r[0])));
     return { name: p.name, fields: p.fields.slice(), rows: kept.concat(p.rows) };
   });
+  if ((published.parts[input.parts[0]!.name]?.rows ?? []).some((r) => !held.has(String(r[0])))) out.asOf = published.index.asOf ?? input.asOf;
   if (input.details) {
     const docs: Record<string, Record<string, unknown>> = {};
     Object.keys(published.docs).forEach((key) => { if (!held.has(key)) docs[key] = published.docs[key]!; });
@@ -265,28 +267,58 @@ export function mergePublished(input: DatasetInput, published: Published | null)
   return out;
 }
 
+/** Thrown when the new files were ready but could not all be put in place: the folder holds new and old files together */
+export class HalfWrittenError extends Error {}
+
 /**
- * Writes a layout into `dir`: only files whose text changed (tmp file + rename), the parts and the detail files first, index.json last,
- * then the json files of the folder and of the details folder that the new layout does not name are removed (names in `written` and
- * `removed` are seen from `dir`: `values.json`, `tickers/DEMO.json`). Returns what it did; nothing written means the data did not change
+ * Writes a layout into `dir`: only files whose text changed. Every new text goes to a `.tmp` file first, so an error there (a full
+ * disk) leaves the published files as they were; then the parts and the detail files are renamed into place, index.json last, and
+ * the json files (and `.tmp` files of a killed run) that the new layout does not name are removed from the folder, the details
+ * folder and the details folder of the published index when it had another name. An old file whose name differs only by case is
+ * removed before the new one comes: on a case-blind disk they are one file. Names in `written` and `removed` are seen from `dir`:
+ * `values.json`, `tickers/DEMO.json`. Returns what it did; nothing written means the data did not change
  */
 export function writeDataset(dir: string, layout: Layout): { written: string[]; removed: string[] } {
-  mkdirSync(dir, { recursive: true });
-  const details = layout.index.details;
-  if (details) mkdirSync(join(dir, details.dir), { recursive: true });
-  const written: string[] = [];
-  const put = (name: string): void => {
-    const path = join(dir, name);
-    const text = layout.files[name]!;
-    if (existsSync(path) && readFileSync(path, 'utf8') === text) return;
-    writeFileSync(`${path}.tmp`, text);
-    renameSync(`${path}.tmp`, path);
-    written.push(name);
+  const folder = layout.index.details?.dir;
+  const before = readIndex(dir)?.details?.dir;
+  const oldFolder = before !== undefined && before !== folder && NAME.test(before) ? before : undefined;
+  const list = (sub: string | undefined): string[] => {
+    if (sub === undefined || !existsSync(join(dir, sub))) return [];
+    return readdirSync(join(dir, sub)).sort().filter((n) => /\.json(\.tmp)?$/.test(n)).map((n) => (sub ? `${sub}/${n}` : n));
   };
-  Object.keys(layout.files).filter((n) => n !== 'index.json').sort().forEach(put);
-  put('index.json');
-  let removed = readdirSync(dir).sort().filter((n) => n.endsWith('.json') && !(n in layout.files));
-  if (details) removed = removed.concat(readdirSync(join(dir, details.dir)).sort().map((n) => `${details.dir}/${n}`).filter((n) => n.endsWith('.json') && !(n in layout.files)));
-  removed.forEach((n) => rmSync(join(dir, n)));
+  // names as the disk holds them: existsSync finds Demo.json when asked for DEMO.json on a case-blind disk
+  const there = list('').concat(list(folder), list(oldFolder));
+  const exact = new Set(there);
+  const written = Object.keys(layout.files).filter((n) => n !== 'index.json').sort().concat('index.json')
+    .filter((n) => !exact.has(n) || readFileSync(join(dir, n), 'utf8') !== layout.files[n]);
+  const removed = there.filter((n) => !(n in layout.files));
+  const tmps: string[] = [];
+  // the error of the write is the one to report, not that of the clean-up
+  const cleanTmps = (): void => tmps.forEach((path) => { try { rmSync(path, { force: true }); } catch { /* stays */ } });
+  let created: string | undefined;
+  try {
+    created = mkdirSync(join(dir, folder ?? ''), { recursive: true });
+    written.forEach((n) => {
+      const path = join(dir, `${n}.tmp`);
+      tmps.push(path);
+      writeFileSync(path, layout.files[n]!);
+    });
+  } catch (err) {
+    cleanTmps();
+    if (created) rmSync(created, { recursive: true, force: true });
+    throw err;
+  }
+  try {
+    const coming = new Set(written.map((n) => n.toLowerCase()));
+    const twin = (n: string): boolean => coming.has(n.toLowerCase());
+    const drop = (n: string): void => rmSync(join(dir, n), { force: true });
+    removed.filter(twin).forEach(drop);
+    written.forEach((n) => renameSync(join(dir, `${n}.tmp`), join(dir, n)));
+    removed.filter((n) => !twin(n)).forEach(drop);
+    if (oldFolder !== undefined && existsSync(join(dir, oldFolder)) && !readdirSync(join(dir, oldFolder)).length) rmdirSync(join(dir, oldFolder));
+  } catch (err) {
+    cleanTmps();
+    throw new HalfWrittenError(err instanceof Error ? err.message : String(err));
+  }
   return { written, removed };
 }
